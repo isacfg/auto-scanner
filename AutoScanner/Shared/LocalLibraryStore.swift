@@ -65,6 +65,12 @@ public final class LocalLibraryStore {
         }
     }
 
+    public func registerAssets(_ assets: [AssetMetadata]) throws {
+        try mutate {
+            for asset in assets { $0.assets[asset.id] = asset }
+        }
+    }
+
     @discardableResult
     public func commitPhotograph(_ photograph: PhotographRecord, assets: [AssetMetadata]) throws -> PhotographRecord {
         try mutate {

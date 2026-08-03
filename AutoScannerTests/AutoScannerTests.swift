@@ -26,6 +26,16 @@ final class AutoScannerTests: XCTestCase {
         XCTAssertEqual(machine.state, .completed)
     }
 
+    func testRequiredBackCaptureHasExplicitRemovalCheckpoint() {
+        let machine = CaptureStateMachine(backPolicy: .required)
+        machine.evaluate(side: .front); machine.beginCapture(side: .front); machine.sidePersisted(side: .front)
+        XCTAssertEqual(machine.state, .awaitingRemoval(side: .front))
+        machine.removalObserved(side: .front)
+        XCTAssertEqual(machine.state, .awaitingBackPlacement)
+        machine.evaluate(side: .back); machine.beginCapture(side: .back); machine.sidePersisted(side: .back)
+        XCTAssertEqual(machine.state, .awaitingRemoval(side: .back))
+    }
+
     func testRoleSwapPreservesStableSideIdentities() throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         let store = try LocalLibraryStore(fileURL: root.appendingPathComponent("library.json"))

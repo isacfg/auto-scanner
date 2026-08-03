@@ -42,7 +42,21 @@ struct ScannerView: View {
                     HStack {
                         Picker("Modo", selection: $controller.mode) { ForEach(CaptureMode.allCases, id: \.self) { Text($0.title).tag($0) } }.pickerStyle(.segmented)
                         Toggle("Verso", isOn: $controller.backCaptureEnabled).labelsHidden().accessibilityLabel("Capturar verso")
+                            .disabled(controller.state != .awaitingFrontPlacement)
                     }
+                    if controller.state == .awaitingRemoval(side: .front) {
+                        Button("Foto removida — continuar para o verso") { controller.confirmFrontRemoval() }
+                            .buttonStyle(.borderedProminent)
+                    }
+                    if controller.state == .awaitingRemoval(side: .back) {
+                        Button("Verso removido — próxima fotografia") { controller.confirmBackRemoval() }
+                            .buttonStyle(.borderedProminent)
+                    }
+                    #if targetEnvironment(simulator)
+                    Button("Simular captura") { controller.simulateCapture() }
+                        .buttonStyle(.borderedProminent)
+                        .accessibilityHint("Disponível apenas no simulador para validar a interface sem câmera física")
+                    #endif
                 }.padding().frame(maxWidth: .infinity, alignment: .leading).foregroundStyle(.white).background(.ultraThinMaterial)
             }
         }
@@ -54,6 +68,10 @@ struct ScannerView: View {
 
     private var message: String {
         if controller.permissionDenied { return "Permita o acesso à câmera para começar." }
+        if controller.state == .awaitingRemoval(side: .front) { return "Remova a fotografia e confirme para capturar o verso." }
+        if controller.state == .awaitingRemoval(side: .back) { return "Remova a fotografia para continuar." }
+        if controller.state == .awaitingBackPlacement { return "Enquadre o verso da fotografia." }
+        if controller.state == .completed { return "Captura concluída." }
         if let reason = controller.gateEvaluation.blockingReason { return reason }
         if controller.gateEvaluation.automaticReady { return "Capturando automaticamente…" }
         return "Enquadre uma fotografia impressa"

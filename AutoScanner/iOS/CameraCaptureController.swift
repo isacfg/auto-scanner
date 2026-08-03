@@ -28,6 +28,7 @@ final class CameraCaptureController: NSObject, ObservableObject {
     private var photoOutput = AVCapturePhotoOutput()
     private var videoOutput = AVCaptureVideoDataOutput()
     private var inFlight = false
+    private var inFlightSide: SideRole = .front
     private var lastObservation: VNRectangleObservation?
 
     init(store: LocalLibraryStore, files: AssetFileStore) {
@@ -38,6 +39,14 @@ final class CameraCaptureController: NSObject, ObservableObject {
     }
 
     func start() {
+        #if targetEnvironment(simulator)
+        permissionDenied = false
+        gateEvaluation = GateEvaluation(rigidReady: false, automaticReady: false, warnings: [], blockingReason: "Modo de teste do simulador — use Simular captura.")
+        if ProcessInfo.processInfo.arguments.contains("-AutoScannerSimulateCapture") {
+            DispatchQueue.main.async { [weak self] in self?.simulateCapture() }
+        }
+        return
+        #else
         switch AVCaptureDevice.authorizationStatus(for: .video) {
         case .authorized: configureAndStart()
         case .notDetermined:
@@ -46,6 +55,50 @@ final class CameraCaptureController: NSObject, ObservableObject {
             }
         default: DispatchQueue.main.async { self.permissionDenied = true; self.gateEvaluation = GateEvaluation(rigidReady: false, automaticReady: false, warnings: [], blockingReason: "Permita o acesso à câmera em Ajustes.") }
         }
+        #endif
+    }
+
+    #if targetEnvironment(simulator)
+    func simulateCapture() {
+        switch stateMachine.state {
+        case .awaitingFrontPlacement:
+            stateMachine.evaluate(side: .front)
+            stateMachine.beginCapture(side: .front)
+            stateMachine.sidePersisted(side: .front)
+            capturedCount += 1
+            state = stateMachine.state
+            gateEvaluation = GateEvaluation(rigidReady: true, automaticReady: false, warnings: [], blockingReason: backCaptureEnabled ? "Frente capturada. Simule a remoção para continuar." : "Frente capturada no modo de teste.")
+        case .awaitingRemoval(side: .front):
+            confirmFrontRemoval()
+        case .awaitingBackPlacement:
+            stateMachine.evaluate(side: .back)
+            stateMachine.beginCapture(side: .back)
+            stateMachine.sidePersisted(side: .back)
+            capturedCount += 1
+            state = stateMachine.state
+            gateEvaluation = GateEvaluation(rigidReady: true, automaticReady: false, warnings: [], blockingReason: "Verso capturado no modo de teste.")
+        case .awaitingRemoval(side: .back):
+            confirmBackRemoval()
+        default:
+            break
+        }
+    }
+    #endif
+
+    func confirmFrontRemoval() {
+        guard stateMachine.state == .awaitingRemoval(side: .front) else { return }
+        stateMachine.removalObserved(side: .front)
+        evaluator.reset()
+        state = stateMachine.state
+        gateEvaluation = GateEvaluation(rigidReady: false, automaticReady: false, warnings: [], blockingReason: "Enquadre o verso da fotografia.")
+    }
+
+    func confirmBackRemoval() {
+        guard stateMachine.state == .awaitingRemoval(side: .back) else { return }
+        stateMachine.removalObserved(side: .back)
+        evaluator.reset()
+        state = stateMachine.state
+        gateEvaluation = GateEvaluation(rigidReady: false, automaticReady: false, warnings: [], blockingReason: "Posicione a próxima fotografia.")
     }
 
     func stop() {
@@ -98,7 +151,14 @@ final class CameraCaptureController: NSObject, ObservableObject {
             DispatchQueue.main.async {
                 self.lastObservation = observation
                 self.gateEvaluation = evaluation
-                if evaluation.automaticReady { self.capture(side: .front) }
+                if evaluation.automaticReady {
+                    let side: SideRole? = switch self.stateMachine.state {
+                    case .awaitingFrontPlacement, .evaluating(side: .front): .front
+                    case .awaitingBackPlacement, .evaluating(side: .back): .back
+                    default: nil
+                    }
+                    if let side { self.capture(side: side) }
+                }
             }
         }
         request.minimumConfidence = 0.85
@@ -109,8 +169,19 @@ final class CameraCaptureController: NSObject, ObservableObject {
     }
 
     private func capture(side: SideRole) {
-        guard !inFlight, stateMachine.state == .awaitingFrontPlacement || stateMachine.state == .evaluating(side: side) else { return }
+        guard !inFlight else { return }
+        switch stateMachine.state {
+        case .awaitingFrontPlacement where side == .front:
+            break
+        case .awaitingBackPlacement where side == .back:
+            break
+        case .evaluating(let current) where current == side:
+            break
+        default:
+            return
+        }
         inFlight = true
+        inFlightSide = side
         stateMachine.evaluate(side: side); stateMachine.beginCapture(side: side); state = stateMachine.state
         let settings = AVCapturePhotoSettings(format: [AVVideoCodecKey: AVVideoCodecType.hevc])
         settings.photoQualityPrioritization = .balanced
@@ -156,19 +227,49 @@ extension CameraCaptureController: AVCapturePhotoCaptureDelegate {
         defer { inFlight = false }
         guard error == nil, let data = photo.fileDataRepresentation(), let cgImage = CIImage(data: data).flatMap({ CIContext().createCGImage($0, from: $0.extent) }) else { stateMachine.fail("Não foi possível ler a foto capturada."); state = stateMachine.state; return }
         do {
-            let session = try store.snapshot.sessions.first ?? store.createSession(backPolicy: backCaptureEnabled ? .required : .disabled)
+            let side = inFlightSide
+            let session = try store.snapshot.sessions.first(where: { $0.backPolicy == (backCaptureEnabled ? .required : .disabled) }) ?? store.createSession(backPolicy: backCaptureEnabled ? .required : .disabled)
             let draft = try store.snapshot.inProgress ?? store.beginInProgress(sessionID: session.id)
-            let sideID = draft.frontSideID
+            let sideID: UUID
+            if side == .front { sideID = draft.frontSideID }
+            else {
+                sideID = draft.backSideID ?? UUID()
+                try store.updateInProgress { $0.backSideID = sideID }
+            }
             let original = AssetMetadata(kind: .original, mediaType: "public.heic", byteCount: data.count, pixelWidth: cgImage.width, pixelHeight: cgImage.height, sha256: PayloadIntegrity.sha256(data: data), sideID: sideID)
             let masterData = try makeMasterData(from: cgImage, observation: lastObservation)
             let master = AssetMetadata(kind: .master, mediaType: "public.heic", byteCount: masterData.count, pixelWidth: cgImage.width, pixelHeight: cgImage.height, sha256: PayloadIntegrity.sha256(data: masterData), parentAssetID: original.id, sideID: sideID)
             _ = try files.write(data: data, for: original); _ = try files.write(data: masterData, for: master)
+            try store.registerAssets([original, master])
+            try store.updateInProgress {
+                if side == .front {
+                    $0.frontOriginalID = original.id
+                    $0.frontMasterID = master.id
+                    $0.checkpoint = $0.backPolicy == .required ? .frontConfirmedAwaitingRemoval : .completing
+                } else {
+                    $0.backOriginalID = original.id
+                    $0.backMasterID = master.id
+                    $0.checkpoint = .completing
+                }
+            }
+            if side == .front, draft.backPolicy == .required {
+                stateMachine.sidePersisted(side: .front); state = stateMachine.state
+                gateEvaluation = GateEvaluation(rigidReady: true, automaticReady: false, warnings: gateEvaluation.warnings, blockingReason: "Frente capturada. Remova a fotografia para continuar.")
+                return
+            }
             var record = PhotographRecord(id: draft.id, sessionID: draft.sessionID, order: draft.order)
-            record.front.currentOriginalID = original.id; record.front.currentMasterID = master.id; record.warnings = gateEvaluation.warnings
-            if backCaptureEnabled { record.back = nil }
+            record.front.currentOriginalID = side == .front ? original.id : draft.frontOriginalID
+            record.front.currentMasterID = side == .front ? master.id : draft.frontMasterID
+            record.warnings = gateEvaluation.warnings
+            if draft.backPolicy == .required {
+                var back = SideRecord(photographID: draft.id, role: .back)
+                back.currentOriginalID = side == .back ? original.id : draft.backOriginalID
+                back.currentMasterID = side == .back ? master.id : draft.backMasterID
+                record.back = back
+            }
             _ = try store.commitPhotograph(record, assets: [original, master])
             capturedCount += 1
-            stateMachine.sidePersisted(side: .front); state = stateMachine.state
+            stateMachine.sidePersisted(side: side); state = stateMachine.state
         } catch { stateMachine.fail(error.localizedDescription); state = stateMachine.state }
     }
 

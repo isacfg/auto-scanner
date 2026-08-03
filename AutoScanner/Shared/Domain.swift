@@ -152,6 +152,10 @@ public struct InProgressPhotograph: Codable, Hashable, Identifiable, Sendable {
     public var checkpoint: InProgressCheckpoint
     public var frontSideID: UUID
     public var backSideID: UUID?
+    public var frontOriginalID: UUID?
+    public var frontMasterID: UUID?
+    public var backOriginalID: UUID?
+    public var backMasterID: UUID?
 
     public init(sessionID: UUID, order: Int, backPolicy: BackCapturePolicy) {
         self.id = UUID()
@@ -160,6 +164,26 @@ public struct InProgressPhotograph: Codable, Hashable, Identifiable, Sendable {
         self.backPolicy = backPolicy
         self.checkpoint = .frontPending
         self.frontSideID = UUID()
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id, sessionID, order, backPolicy, checkpoint, frontSideID, backSideID
+        case frontOriginalID, frontMasterID, backOriginalID, backMasterID
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        id = try container.decode(UUID.self, forKey: .id)
+        sessionID = try container.decode(UUID.self, forKey: .sessionID)
+        order = try container.decode(Int.self, forKey: .order)
+        backPolicy = try container.decode(BackCapturePolicy.self, forKey: .backPolicy)
+        checkpoint = try container.decode(InProgressCheckpoint.self, forKey: .checkpoint)
+        frontSideID = try container.decode(UUID.self, forKey: .frontSideID)
+        backSideID = try container.decodeIfPresent(UUID.self, forKey: .backSideID)
+        frontOriginalID = try container.decodeIfPresent(UUID.self, forKey: .frontOriginalID)
+        frontMasterID = try container.decodeIfPresent(UUID.self, forKey: .frontMasterID)
+        backOriginalID = try container.decodeIfPresent(UUID.self, forKey: .backOriginalID)
+        backMasterID = try container.decodeIfPresent(UUID.self, forKey: .backMasterID)
     }
 }
 
